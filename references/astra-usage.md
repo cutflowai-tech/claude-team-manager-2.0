@@ -1,9 +1,11 @@
 # Astra usage and comparable savings
 
 The user pays personally for Astra and has company-provided Claude at no marginal
-personal cost. Optimize paid coordinator usage per accepted outcome; Claude monetary
-usage is outside this measurement. Keep machine capacity, correctness and authorization
-constraints. Do not run an expensive Astra-only duplicate just to create a benchmark.
+personal cost. When the coordinator runs in Codex, optimize paid coordinator usage
+per accepted outcome; Claude monetary usage is outside this measurement. A Claude
+coordinator has no Astra coordinator usage and does not start this ledger. Keep
+machine capacity, correctness and authorization constraints. Do not run an
+expensive Astra-only duplicate just to create a benchmark.
 
 ## Start and close a run
 
@@ -53,8 +55,12 @@ the original unavailable ledger as evidence of that gap.
 
 Use one ledger per coordinator thread and scope. If coordination moves to another
 thread, start a new segment and disclose that multiple segments must be reconciled;
-the helper does not silently aggregate other chats, account usage or OpenAI subagents.
-Paid OpenAI implementation subagents are outside the default delegation workflow.
+the helper does not silently aggregate other chats, account usage or Codex workers.
+Codex workers are an allowed provider when their expected task fit warrants them.
+`team.py status` reports recorded Codex worker token counts separately by session;
+they do not enter this coordinator ledger. Include both categories in the final
+run record without adding cached or reasoning subsets twice. A missing or
+interrupted Codex event stream means worker usage coverage may be incomplete.
 
 ## Read the results correctly
 

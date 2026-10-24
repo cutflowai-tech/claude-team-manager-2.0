@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Isolated Claude Code workers. Run --help; all state stays outside the source."""
+"""Isolated Claude Code or Codex workers. Run --help; state stays outside the source."""
 import argparse
 import contextlib
 import fcntl
@@ -216,6 +216,8 @@ def init(args):
 def add(args, run):
     config = read(run / 'run.json')
     owns = sorted(set(relpath(x) for x in args.own))
+    if any(not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_:-]{0,99}', skill) for skill in args.skill):
+        fail('Skill names must be simple installed skill identifiers')
     if any(a != b and (a.startswith(b + '/') or b.startswith(a + '/')) for a in owns for b in owns):
         fail('Owned file paths conflict as file and directory')
     task = Path(args.task_file).read_text()
@@ -239,7 +241,10 @@ def add(args, run):
             shutil.copytree(run / 'baseline', workspace, ignore=shutil.ignore_patterns('.git'))
         sp.parent.mkdir()
         (sp.parent / 'task.txt').write_text(task)
-        worker = {'name': args.worker, 'workspace': str(workspace), 'owns': owns, 'session_id': str(uuid.uuid4()), 'status': 'ready', 'attempt': 0}
+        worker = {'name': args.worker, 'provider': args.provider, 'workspace': str(workspace),
+                  'owns': owns, 'skills': sorted(set(args.skill)),
+                  'session_id': str(uuid.uuid4()) if args.provider == 'claude' else None,
+                  'status': 'ready', 'attempt': 0}
         atomic(sp, worker)
     except Exception:
         if workspace.exists():
@@ -255,12 +260,26 @@ def add(args, run):
 
 def launch(args, run, resume=False):
     w = load_worker(run, args.worker)
+    provider = w.get('provider', 'claude')
     if w.get('merged_at'):
         fail('Worker was merged; start a new baseline and worker for dependent work')
     if live(w) or group_alive(w.get('pid')):
         fail('Worker or previous process-group children are still running; stop before resuming')
     if resume and w['attempt'] == 0:
         fail('Cannot resume a worker never launched')
+    if resume and provider == 'codex' and not w.get('session_id'):
+        previous = state_path(run, args.worker).parent / f"events-{w['attempt']}.jsonl"
+        if previous.exists():
+            for line in previous.read_text(errors='replace').splitlines():
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if event.get('type') == 'thread.started' and event.get('thread_id'):
+                    w['session_id'] = event['thread_id']
+                    break
+        if not w.get('session_id'):
+            fail('Codex session ID is unavailable; preserve files and start a new worker')
     if not resume and w['attempt'] > 0:
         fail('Use resume for an existing session')
     if sum(group_alive(read(p).get('pid')) for p in (run / 'workers').glob('*/state.json')) >= 6:
@@ -268,28 +287,49 @@ def launch(args, run, resume=False):
     task = Path(args.task_file).read_text() if getattr(args, 'task_file', None) else (state_path(run, args.worker).parent / 'task.txt').read_text()
     prompt = ('You are one worker in a coordinated project. Work only in this workspace.\n'
               'Exact files you may change: ' + json.dumps(w['owns']) + '\n'
+              'Relevant installed skills: ' + json.dumps(w.get('skills', [])) + '. Use a relevant skill when available; report any missing skill.\n'
               'Other files are reference only. Do not commit, push, deploy, spawn workers, or alter external systems. '
               'If shared changes or permissions are needed, report blocked with the precise reason. '
               'Run relevant checks; report changed paths, checks/results and blockers.\n\nTask:\n' + task)
-    executable = shutil.which('claude')
+    executable = shutil.which(provider)
     if not executable:
-        fail('claude executable not found in PATH')
+        fail(provider + ' executable not found in PATH')
+    if provider == 'codex' and args.allowed_tools:
+        fail('--allowed-tools applies only to Claude workers')
+    if provider == 'codex' and args.effort != 'medium':
+        fail('--effort applies only to Claude workers; Codex keeps its configured model and effort')
     attempt = w['attempt'] + 1
     folder = state_path(run, args.worker).parent
     (folder / f'prompt-{attempt}.txt').write_text(prompt)
     token = str(uuid.uuid4())
     w.pop('approval', None)
-    w.update(status='starting', token=token, attempt=attempt, started_at=time.time(), pid=None, exit_code=None, requested_effort=args.effort)
-    cmd = [executable, '-p', '--output-format', 'stream-json', '--verbose', '--effort', args.effort, '--resume' if resume else '--session-id', w['session_id']]
-    if args.allowed_tools:
-        cmd += ['--allowedTools', args.allowed_tools]
+    w.update(status='starting', token=token, attempt=attempt, started_at=time.time(), pid=None,
+             exit_code=None, requested_effort=args.effort if provider == 'claude' else None)
+    if provider == 'claude':
+        cmd = [executable, '-p', '--output-format', 'stream-json', '--verbose', '--effort', args.effort,
+               '--resume' if resume else '--session-id', w['session_id']]
+        if args.allowed_tools:
+            cmd += ['--allowedTools', args.allowed_tools]
+    else:
+        config = read(run / 'run.json')
+        cmd = [executable, 'exec']
+        if resume:
+            cmd += ['resume', '--json']
+        else:
+            cmd += ['--json', '--sandbox', 'workspace-write']
+        if not config['source_git']:
+            cmd.append('--skip-git-repo-check')
+        if resume:
+            cmd.append(w['session_id'])
+        cmd.append('-')
     atomic(folder / f'command-{attempt}.json', cmd)
     atomic(state_path(run, args.worker), w)
     with (folder / f'supervisor-{attempt}.log').open('ab') as log:
         proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '_run', '--run', str(run), '--worker', args.worker, '--token', token], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
     w['pid'] = proc.pid
     atomic(state_path(run, args.worker), w)
-    return {'worker': args.worker, 'pid': proc.pid, 'session_id': w['session_id'], 'attempt': attempt, 'requested_effort': args.effort}
+    return {'worker': args.worker, 'provider': provider, 'pid': proc.pid,
+            'session_id': w['session_id'], 'attempt': attempt, 'requested_effort': w['requested_effort']}
 
 
 def supervise(args, run):
@@ -307,19 +347,55 @@ def supervise(args, run):
             code = proc.wait()
         drain_children()
         results = []
+        codex_threads = []
+        codex_completed = []
+        codex_failed = []
+        codex_messages = []
+        malformed_events = False
         for line in (folder / f'events-{attempt}.jsonl').read_text(errors='replace').splitlines():
             try:
                 event = json.loads(line)
                 if event.get('type') == 'result':
                     results.append(event)
+                if event.get('type') == 'thread.started' and event.get('thread_id'):
+                    codex_threads.append(event['thread_id'])
+                if event.get('type') == 'turn.completed':
+                    codex_completed.append(event)
+                if event.get('type') in ('turn.failed', 'error'):
+                    codex_failed.append(event)
+                item = event.get('item', {})
+                if event.get('type') == 'item.completed' and item.get('type') == 'agent_message':
+                    codex_messages.append(item.get('text', ''))
             except json.JSONDecodeError:
-                pass
-        result = results[-1] if results else None
-        status = 'completed' if code == 0 and result and not result.get('is_error', False) and not result.get('permission_denials') else 'failed'
+                malformed_events = True
+        if w.get('provider', 'claude') == 'claude':
+            result = results[-1] if results else None
+            status = 'completed' if code == 0 and result and not result.get('is_error', False) and not result.get('permission_denials') else 'failed'
+            session_id = w['session_id']
+        else:
+            session_id = codex_threads[-1] if codex_threads else w.get('session_id')
+            if w.get('session_id') and session_id != w['session_id']:
+                codex_failed.append({'type': 'session_mismatch'})
+            usage = {}
+            for event in codex_completed:
+                for key, value in event.get('usage', {}).items():
+                    if type(value) is int and value >= 0:
+                        usage[key] = usage.get(key, 0) + value
+            if 'total_tokens' not in usage and 'input_tokens' in usage and 'output_tokens' in usage:
+                usage['total_tokens'] = usage['input_tokens'] + usage['output_tokens']
+            result = {'type': 'codex_result', 'thread_id': session_id,
+                      'message': codex_messages[-1][:4000] if codex_messages else None,
+                      'usage': usage, 'failure_events': len(codex_failed)}
+            status = 'completed' if code == 0 and session_id and codex_completed and not codex_failed and not malformed_events else 'failed'
         with locked(run):
             current = load_worker(run, args.worker)
             if current['token'] == args.token:
-                current.update(status=status, exit_code=code, ended_at=time.time(), result=result)
+                usage_total = dict(current.get('usage_total', {}))
+                if w.get('provider') == 'codex':
+                    for key, value in result['usage'].items():
+                        usage_total[key] = usage_total.get(key, 0) + value
+                current.update(status=status, exit_code=code, ended_at=time.time(),
+                               session_id=session_id, result=result, usage_total=usage_total)
                 atomic(state_path(run, args.worker), current)
     except Exception as exc:
         with locked(run):
@@ -482,6 +558,8 @@ def main():
         if name != 'status': p.add_argument('--worker', required=True)
         if name == 'add':
             p.add_argument('--own', action='append', default=[]); p.add_argument('--task-file', required=True)
+            p.add_argument('--provider', choices=('claude', 'codex'), default='claude')
+            p.add_argument('--skill', action='append', default=[], help='Reviewed installed skill name relevant to this worker; repeatable')
         if name in ('launch', 'resume'):
             p.add_argument('--task-file'); p.add_argument('--allowed-tools', help='Explicit task-scoped approval only; never use broad bypass permissions')
             p.add_argument('--effort', choices=('low', 'medium', 'high', 'xhigh', 'max'), default='medium', help='Session-scoped Claude effort (default: medium); record the reason for escalation in the task contract')
@@ -511,7 +589,7 @@ def main():
                         status = w['status']
                         if status in ('starting', 'running') and not managed_alive(w):
                             status = 'orphaned' if group_alive(w.get('pid')) else 'interrupted'
-                        result.append({k: w.get(k) for k in ('name', 'attempt', 'session_id', 'exit_code', 'started_at', 'ended_at', 'requested_effort', 'merged_at')} | {'status': status, 'approved': bool(w.get('approval')), 'logs': str(path.parent)})
+                        result.append({k: w.get(k) for k in ('name', 'provider', 'skills', 'attempt', 'session_id', 'exit_code', 'started_at', 'ended_at', 'requested_effort', 'merged_at')} | {'status': status, 'approved': bool(w.get('approval')), 'usage': w.get('usage_total'), 'logs': str(path.parent)})
         print(json.dumps(result, indent=2))
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(json.dumps({'error': str(exc)}), file=sys.stderr)

@@ -4,11 +4,13 @@ Use this as a short prompt template, replacing every bracketed field with actual
 
 ```text
 Role: implement [one independent deliverable] in this isolated workspace.
+Provider: [Claude or Codex, and why this provider fits the task].
 Goal: [user-visible result and concrete acceptance criteria].
 Owned paths: [exact project-relative files, including intended new files].
 Baseline: [snapshot/commit and source pins; deployed-version uncertainty if relevant].
 Current authority: [one dated milestone/status entry point].
 Context: [exact must-read paths/sections; separate reference-only links].
+Skills: [reviewed provider-available skill names/paths and pinned source commits; or none].
 Shared contract: [revision ID and authoritative API/types/schema/invariant links].
 Dependencies: [ready inputs; identify any blocked prerequisite].
 Runtime, if needed: [allocated ports/namespaces/fixtures, reset owner, test concurrency].
@@ -56,7 +58,7 @@ merged files, validated result, and delivery as separate states. A contract
 change invalidates affected assumptions; notify the workers rather than letting them
 independently invent compatibility behavior.
 
-Use Claude assignments for read-only repository discovery, independent diff review,
+Use worker assignments for read-only repository discovery, independent diff review,
 and validation of a fresh combined snapshot as well as implementation. Review work
 needs a concrete review scope and findings, not a second implementation. The
 coordinator reviews findings and makes acceptance decisions.

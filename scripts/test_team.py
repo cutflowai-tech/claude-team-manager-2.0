@@ -50,6 +50,28 @@ for line in prompt.splitlines():
 print(json.dumps({'type':'result','is_error':False,'session_id':session,'result':'fixture complete'}))
 '''
 
+FAKE_CODEX = '''#!/usr/bin/env python3
+import json, pathlib, sys, uuid
+args = sys.argv[1:]
+prompt = sys.stdin.read()
+resumed = 'resume' in args
+session = args[-2] if resumed else str(uuid.uuid4())
+print(json.dumps({'type':'thread.started','thread_id':session}), flush=True)
+if 'FIXTURE_FAIL' in prompt:
+    print(json.dumps({'type':'turn.failed','error':{'message':'fixture failure'}}), flush=True)
+    sys.exit(9)
+if 'FIXTURE_NO_COMPLETION' in prompt:
+    sys.exit(0)
+for line in prompt.splitlines():
+    if line.startswith('FIXTURE_WRITE '):
+        path, content = line[len('FIXTURE_WRITE '):].split('=', 1)
+        p = pathlib.Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content)
+print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':'fixture complete'}}), flush=True)
+print(json.dumps({'type':'turn.completed','usage':{'input_tokens':100,'cached_input_tokens':20,'output_tokens':30}}), flush=True)
+'''
+
 
 class TeamTests(unittest.TestCase):
     def setUp(self):
@@ -63,6 +85,9 @@ class TeamTests(unittest.TestCase):
         fake = self.bin / 'claude'
         fake.write_text(FAKE)
         fake.chmod(0o700)
+        fake_codex = self.bin / 'codex'
+        fake_codex.write_text(FAKE_CODEX)
+        fake_codex.chmod(0o700)
         self.env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ.get('PATH', ''))
         self.workers = []
 
@@ -91,12 +116,14 @@ class TeamTests(unittest.TestCase):
         self.git('config', 'user.name', 'Fixture')
         self.git('config', 'user.email', 'fixture@invalid')
 
-    def add(self, name, owns, prompt):
+    def add(self, name, owns, prompt, provider='claude', skills=()):
         task = self.root / (name + '.txt')
         task.write_text(prompt)
-        args = ['--worker', name, '--task-file', str(task)]
+        args = ['--worker', name, '--task-file', str(task), '--provider', provider]
         for path in owns:
             args += ['--own', path]
+        for skill in skills:
+            args += ['--skill', skill]
         result = self.call('add', *args)
         self.workers.append(name)
         return result
@@ -373,6 +400,48 @@ class TeamTests(unittest.TestCase):
         task = self.root / 'second.txt'
         task.write_text('nothing')
         self.assertNotEqual(self.call('add', '--worker', 'second', '--own', 'one.txt', '--task-file', str(task), okay=False).returncode, 0)
+
+    def test_mixed_claude_codex_workers_share_reviewed_merge_gate(self):
+        self.call('init')
+        self.add('claude_worker', ['claude.txt'], 'FIXTURE_WRITE claude.txt=Claude')
+        self.add('codex_worker', ['codex.txt'], 'FIXTURE_WRITE codex.txt=Codex',
+                 provider='codex', skills=['review-pr'])
+        self.launch('claude_worker')
+        launched = self.launch('codex_worker')
+        self.assertIsNone(launched['session_id'])
+        self.wait('claude_worker', 'completed')
+        codex_status = self.wait('codex_worker', 'completed')
+        self.assertEqual(codex_status['provider'], 'codex')
+        self.assertTrue(codex_status['session_id'])
+        self.assertEqual(codex_status['skills'], ['review-pr'])
+        self.assertEqual(codex_status['usage']['input_tokens'], 100)
+        self.assertEqual(codex_status['usage']['total_tokens'], 130)
+        self.assertNotEqual(self.call('merge', '--worker', 'codex_worker', okay=False).returncode, 0)
+        for name in ('claude_worker', 'codex_worker'):
+            self.approve(name)
+            self.call('merge', '--worker', name)
+        self.assertEqual((self.project / 'claude.txt').read_text(), 'Claude')
+        self.assertEqual((self.project / 'codex.txt').read_text(), 'Codex')
+        command = json.loads((self.run / 'workers/codex_worker/command-1.json').read_text())
+        self.assertIn('--sandbox', command)
+        self.assertIn('workspace-write', command)
+        self.assertIn('--skip-git-repo-check', command)
+
+    def test_codex_resume_keeps_session_after_failure(self):
+        self.call('init')
+        self.add('codex_worker', ['out.txt'], 'FIXTURE_FAIL', provider='codex')
+        self.launch('codex_worker')
+        first = self.wait('codex_worker', 'failed')
+        self.assertTrue(first['session_id'])
+        retry = self.root / 'codex-retry.txt'
+        retry.write_text('FIXTURE_WRITE out.txt=recovered')
+        resumed = self.call('resume', '--worker', 'codex_worker', '--task-file', str(retry))
+        self.assertEqual(resumed['session_id'], first['session_id'])
+        second = self.wait('codex_worker', 'completed')
+        self.assertEqual(second['session_id'], first['session_id'])
+        self.approve('codex_worker')
+        self.call('merge', '--worker', 'codex_worker')
+        self.assertEqual((self.project / 'out.txt').read_text(), 'recovered')
 
     def test_merge_needs_review_and_reapproval_after_worker_edit(self):
         self.call('init')

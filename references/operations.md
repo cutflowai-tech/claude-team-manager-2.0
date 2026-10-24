@@ -1,25 +1,33 @@
 # Local team operations
 
 The helper targets macOS/Linux and uses Python 3.9+ standard library and Git (including for its isolated baseline),
-and the installed `claude` executable. Discover flags with `team.py --help` and
-subcommand `--help`; inspect `claude --help` when the CLI changes. The helper is a
+and an installed `claude` or `codex` executable for each selected worker. Discover flags with `team.py --help` and
+subcommand `--help`; inspect the provider CLI help when it changes. The helper is a
 local process/workspace coordinator, not a security sandbox or a replacement for
 code review.
 
-Set these variables to explicit absolute paths; do not reuse HOME or CODEX_HOME:
+Set these variables to explicit absolute paths; do not reuse HOME or CODEX_HOME.
+Use the scripts directory of the installation that loaded this skill:
 
 ```sh
-TEAM_TOOL="${CODEX_HOME:-$HOME/.codex}/skills/claude-team-manager-2/scripts/team.py"
+TEAM_TOOL_DIR="/absolute/path/to/claude-team-manager-2/scripts"
+TEAM_TOOL="$TEAM_TOOL_DIR/team.py"
 TEAM_RUN="/absolute/private/run-directory"
 TEAM_PROJECT="/absolute/project"
 ```
 
+For a default personal installation, that scripts directory is
+`${CODEX_HOME:-$HOME/.codex}/skills/claude-team-manager-2/scripts` in Codex or
+`$HOME/.claude/skills/claude-team-manager-2/scripts` in Claude Code.
+
 ## Prepare
 
 ```sh
-claude auth status
+claude auth status  # when assigning Claude workers
+codex login status  # when assigning Codex workers
 python3 "$TEAM_TOOL" init --project "$TEAM_PROJECT" --run "$TEAM_RUN"
 python3 "$TEAM_TOOL" add --run "$TEAM_RUN" --worker feature-a \
+  --provider claude \
   --own src/feature-a.ts --own tests/feature-a.test.ts \
   --task-file /absolute/feature-a-task.txt
 ```
@@ -34,10 +42,12 @@ handling rather than automatic copying or integration.
 
 Before dispatch, save one short current run record outside the project. Record the
 source snapshot and deployed-version uncertainty, relevant parent/project
-instructions, effective Claude settings and hook paths, reviewed ignored inputs,
+instructions, effective provider settings and hook paths, reviewed ignored inputs,
 dependency versions, test discovery command, and any runtime ports/namespaces or
 fixture reset owner. Name each ready deliverable, shared-contract writer, dependency,
-and why the expected independent work justifies the worker count. Check required
+and why the expected independent work justifies the worker count and selected
+provider. List any reviewed skills with their source commit and provider path;
+see [skill discovery and staging](skills.md). Check required
 items in the actual worker workspace; the record is not a substitute for a working
 environment check. A read-only discovery wave is useful when ownership or the shared
 interface cannot yet be specified accurately.
@@ -53,7 +63,17 @@ cannot run correctly in isolation, resolve that prerequisite before launching.
 Use exact project-relative file paths with `--own` for both existing and intended
 new files. Omit ownership for a read-only assignment. Ownership is a merge gate,
 not an OS-enforced write restriction. Shared contracts/configuration remain coordinator
-decisions; assign their edits to one named Claude worker with exact ownership.
+decisions; assign their edits to one named worker with exact ownership.
+
+Use `--provider codex` when Codex is a better fit for a specific assignment, and
+record the expected benefit in its contract. The helper runs Codex with its
+configured model and effort in a `workspace-write` sandbox; it never enables
+bypass flags. Codex sessions report their actual session ID after the first
+`thread.started` event. `--effort` and `--allowed-tools` apply only to Claude.
+Pass `--skill name` for each relevant, reviewed skill that is available to that
+provider. The helper names those skills in the worker prompt; it does not install
+or copy them. Workers may read supporting files outside their owned paths but
+must not modify those paths.
 
 Workers have independent dependency caches. Inspect the project's package manager
 and lockfile, then prepare only the dependencies needed for their checks. Avoid
@@ -89,11 +109,16 @@ supervisor preserves exit status and streams Claude events to private worker log
 Inspect the final Claude result as well as process status. Tool permission denials,
 partial results, and reports of unfinished work are not a completed deliverable.
 
-Launch and resume pass session-scoped `--effort medium` by default. Use
+Claude launch and resume pass session-scoped `--effort medium` by default. Use
 `--effort high` only under the [effort policy](../SKILL.md#claude-effort), recording
 the reason in the task contract. Each attempt records its requested effort in the
 worker state and exact command; resume defaults back to medium unless overridden.
 The selected model, permission mode, and global account configuration are preserved.
+For Codex, launch uses `codex exec --json` and resume uses `codex exec resume`.
+The supervisor stores a Codex session ID, the final agent message and recorded
+`turn.completed` token counts. Those counts are separate from the coordinator's
+Astra ledger; an interrupted stream may have incomplete usage. A Codex CLI task
+that needs approval or external access may stop and require coordinator action.
 The optional `--allowed-tools` value is explicit tool preapproval: use it only for
 operations already authorized for this assignment and scope paths narrowly. Never
 substitute bypassPermissions or dangerously-skip-permissions. A fixture test may
