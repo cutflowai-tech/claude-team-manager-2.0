@@ -9,7 +9,7 @@ code review.
 Set these variables to explicit absolute paths; do not reuse HOME or CODEX_HOME:
 
 ```sh
-TEAM_TOOL="$HOME/.agents/skills/claude-team-manager-2/scripts/team.py"
+TEAM_TOOL="${CODEX_HOME:-$HOME/.codex}/skills/claude-team-manager-2/scripts/team.py"
 TEAM_RUN="/absolute/private/run-directory"
 TEAM_PROJECT="/absolute/project"
 ```

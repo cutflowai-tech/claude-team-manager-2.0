@@ -32,7 +32,8 @@ The helper and its offline tests use only the Python standard library.
 Clone into your agent skills directory on a machine where the destination does not already exist:
 
 ```sh
-git clone https://github.com/cutflowai-tech/claude-team-manager-2.0.git   "$HOME/.agents/skills/claude-team-manager-2"
+git clone https://github.com/cutflowai-tech/claude-team-manager-2.0.git \
+  "${CODEX_HOME:-$HOME/.codex}/skills/claude-team-manager-2"
 ```
 
 This repository is private; cloning requires repository access. If a copy is already installed, review and preserve local changes before updating it.
