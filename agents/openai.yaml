@@ -1,0 +1,4 @@
+interface:
+  display_name: "Claude Team Manager 2.0"
+  short_description: "Coordinate reviewed Claude coding workers"
+  default_prompt: "Use $claude-team-manager-2 to coordinate Claude workers, approve reviewed diffs, validate the combined result, and record Astra usage for this task."
