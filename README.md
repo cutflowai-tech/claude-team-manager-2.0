@@ -40,7 +40,7 @@ git clone https://github.com/cutflowai-tech/claude-team-manager-2.0.git \
   "$HOME/.claude/skills/claude-team-manager-2"
 ```
 
-This repository is private; cloning requires repository access. If a copy is already installed, review and preserve local changes before updating it.
+This repository is public for portfolio review. No reuse license is granted at this time. If a copy is already installed, review and preserve local changes before updating it.
 
 ## Use the skill
 
